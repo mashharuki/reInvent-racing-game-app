@@ -1,0 +1,21 @@
+{
+  "name": "amp-racer",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "deploy": {
+    "install": "bun install --frozen-lockfile",
+    "build": "bunx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify"
+  },
+  "backend": {
+    "auth": {
+      "appName": "AmpRacer",
+      "emailAndPassword": {
+        "enabled": true,
+        "disableSignUp": true
+      }
+    }
+  }
+}

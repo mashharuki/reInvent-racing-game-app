@@ -1,0 +1,3 @@
+{
+  "ignoreDependencies": ["@aws-amplifygen3/adapter-nextjs"]
+}
