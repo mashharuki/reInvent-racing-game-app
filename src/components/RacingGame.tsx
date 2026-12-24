@@ -10,19 +10,12 @@ import {
   type Player,
   saveLap,
 } from "@/lib/backend";
-import { formatLap, type Input, type PathSample, Race, sampleAt } from "@/lib/engine";
-import {
-  buildTrack,
-  CIRCUITS,
-  type Circuit,
-  type CircuitId,
-  circuitById,
-  TRACK_HALF_WIDTH,
-  type Track,
-  WORLD,
-} from "@/lib/tracks";
+import { formatLap, type Input, type PathSample, Race } from "@/lib/engine";
+import { createScene, type GhostView } from "@/lib/render";
+import { buildTrack, CIRCUITS, type Circuit, type CircuitId, circuitById } from "@/lib/tracks";
 import { AuthPanel } from "./AuthPanel";
 import { Leaderboard } from "./Leaderboard";
+import { TrackThumb } from "./TrackThumb";
 
 const GAME_KEYS = new Set([
   "ArrowUp",
@@ -38,8 +31,19 @@ const GAME_KEYS = new Set([
   "]",
 ]);
 
+/** Speed shown on the gauge, in km/h. The game's own units are px/s. */
+const KMH_PER_SPEED = 0.8;
+
+type RaceStatus = "ready" | "racing" | "finished";
+type LapResult = { lapMs: number; bestBefore: number | null; signedIn: boolean };
+
 function readableError(e: unknown) {
   return e instanceof Error ? e.message : "不明なエラー";
+}
+
+function signedMs(ms: number) {
+  const sign = ms < 0 ? "-" : "+";
+  return `${sign}${(Math.abs(ms) / 1000).toFixed(3)}`;
 }
 
 /** Reads the circuit from the URL and the session, then mounts a fresh game per circuit. */
@@ -71,9 +75,11 @@ function Game({
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const timerRef = useRef<HTMLSpanElement>(null);
+  const speedRef = useRef<HTMLSpanElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
   const raceRef = useRef<Race | null>(null);
   const keysRef = useRef<Input>({ throttle: false, brake: false, left: false, right: false });
-  const ghostsRef = useRef<LeaderboardRow[]>([]);
+  const ghostsRef = useRef<GhostView[]>([]);
   const playerRef = useRef<Player | null>(null);
   const myBestRef = useRef<number | null>(null);
   const finishedAtRef = useRef(0);
@@ -82,9 +88,10 @@ function Game({
   const [rowsError, setRowsError] = useState<string | null>(null);
   const [lastLap, setLastLap] = useState<number | null>(null);
   const [bestLap, setBestLap] = useState<number | null>(null);
+  const [result, setResult] = useState<LapResult | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [status, setStatus] = useState<"ready" | "racing" | "finished">("ready");
+  const [status, setStatus] = useState<RaceStatus>("ready");
 
   const switchCircuit = useCallback((id: CircuitId) => {
     const params = new URLSearchParams(window.location.search);
@@ -104,7 +111,9 @@ function Game({
     fetchLeaderboard(circuit.id)
       .then((data) => {
         if (cancelled) return;
-        ghostsRef.current = data.filter((r) => r.path && r.path.length > 1);
+        ghostsRef.current = data.flatMap((r) =>
+          r.path && r.path.length > 1 ? [{ name: r.player_name, path: r.path }] : [],
+        );
         setRows(data);
         setRowsError(null);
       })
@@ -127,22 +136,16 @@ function Game({
 
   const handleLap = useCallback(
     async (lapMs: number, path: PathSample[]) => {
-      setLastLap(lapMs);
       const me = playerRef.current;
-      if (!me) {
-        setNotice("サインインすると記録を保存できます");
-        return;
-      }
-      const best = myBestRef.current;
-      if (best !== null && lapMs >= best) {
-        setNotice(null);
-        return;
-      }
+      const bestBefore = myBestRef.current;
+      setLastLap(lapMs);
+      setResult({ lapMs, bestBefore, signedIn: me !== null });
+      if (!me) return;
+      if (bestBefore !== null && lapMs >= bestBefore) return;
       try {
         await saveLap({ circuit: circuit.id, playerName: me.name, lapMs, path });
         myBestRef.current = lapMs;
         setBestLap(lapMs);
-        setNotice("ベストラップを保存しました");
         setReloadTick((t) => t + 1);
       } catch (e) {
         setNotice(`保存できませんでした: ${readableError(e)}`);
@@ -168,6 +171,7 @@ function Game({
         if (k === "r") {
           raceRef.current?.reset();
           setStatus("ready");
+          setResult(null);
           setNotice(null);
         } else {
           const i = CIRCUITS.findIndex((c) => c.id === circuit.id);
@@ -194,15 +198,18 @@ function Game({
     if (!ctx) return;
     const css = getComputedStyle(document.documentElement);
     const color = (name: string) => css.getPropertyValue(name).trim();
-    const palette = {
-      ground: color("--ground"),
+    const scene = createScene(track, {
+      field: color("--field"),
       road: color("--road"),
-      line: color("--road-line"),
+      roadLine: color("--road-line"),
       accent: color("--accent"),
       ghost: color("--ghost"),
       text: color("--text"),
-    };
-    const roadPath = trackPath(track);
+      tree: color("--tree"),
+      treeLight: color("--tree-light"),
+      panel: color("--panel"),
+      border: color("--border"),
+    });
 
     let width = 0;
     let height = 0;
@@ -224,11 +231,12 @@ function Game({
 
     let frame = 0;
     let last = performance.now();
-    let shownStatus: "ready" | "racing" | "finished" = "ready";
+    let shownStatus: RaceStatus = "ready";
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
+
       if (
         race.status === "finished" &&
         keysRef.current.throttle &&
@@ -241,18 +249,31 @@ function Game({
       if (race.status !== shownStatus) {
         shownStatus = race.status;
         setStatus(race.status);
-        if (race.status === "racing") setNotice(null);
+        if (race.status === "racing") {
+          setResult(null);
+          setNotice(null);
+        }
         if (race.status === "finished") {
           finishedAtRef.current = now;
           const lap = race.takeFinishedLap();
-          if (lap) void handleLap(lap.lapMs, lap.path);
+          if (lap) {
+            if (timerRef.current) timerRef.current.textContent = formatLap(lap.lapMs);
+            void handleLap(lap.lapMs, lap.path);
+          }
         }
       }
       if (timerRef.current && race.status !== "finished") {
         timerRef.current.textContent = formatLap(race.elapsedMs);
       }
+      if (speedRef.current) {
+        speedRef.current.textContent = String(Math.round(Math.abs(race.speed) * KMH_PER_SPEED));
+      }
+      if (progressRef.current) {
+        const p = race.status === "finished" ? 1 : race.lapProgress;
+        progressRef.current.style.transform = `scaleX(${p})`;
+      }
 
-      draw(ctx, width, height, race, roadPath, track, ghostsRef.current, palette);
+      scene.draw(ctx, width, height, dt, race, ghostsRef.current, keysRef.current);
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -262,10 +283,13 @@ function Game({
     };
   }, [track, handleLap]);
 
+  const best = player ? bestLap : null;
+
   return (
     <div className="game">
       <aside className="panel panel-left">
         <h1 className="title">AMPRACER</h1>
+
         <nav aria-label="コース">
           <ul className="circuits">
             {CIRCUITS.map((c) => (
@@ -276,47 +300,108 @@ function Game({
                   aria-current={c.id === circuit.id ? "true" : undefined}
                   onClick={() => switchCircuit(c.id)}
                 >
-                  <span className="circuit-no">{c.no}</span>
-                  <span>{c.name}</span>
+                  <TrackThumb circuit={c} />
+                  <span className="circuit-text">
+                    <span className="circuit-no">{c.no}</span>
+                    <span className="circuit-name">{c.name}</span>
+                  </span>
                 </button>
               </li>
             ))}
           </ul>
         </nav>
+
         <dl className="stats">
-          <div>
-            <dt>周回数</dt>
-            <dd>{circuit.laps}</dd>
-          </div>
           <div>
             <dt>前回</dt>
             <dd>{formatLap(lastLap)}</dd>
           </div>
           <div>
             <dt>自己ベスト</dt>
-            <dd>{formatLap(player ? bestLap : null)}</dd>
+            <dd>{formatLap(best)}</dd>
           </div>
         </dl>
-        <AuthPanel player={player} onChange={onAuthChange} />
+
+        <div className="panel-bottom">
+          <AuthPanel player={player} onChange={onAuthChange} />
+        </div>
       </aside>
 
       <main className="stage">
         <canvas ref={canvasRef} className="canvas" aria-label={`${circuit.name} のコース`} />
-        <div className="timer" aria-live="off">
-          <span ref={timerRef}>{formatLap(0)}</span>
+
+        <div className="hud">
+          <div className="hud-timer">
+            <span ref={timerRef}>{formatLap(0)}</span>
+          </div>
+          <div className="hud-speed">
+            <span ref={speedRef} className="hud-speed-value">
+              0
+            </span>
+            <span className="hud-speed-unit">km/h</span>
+          </div>
         </div>
-        {status === "ready" ? <p className="hint">↑ または W でスタート</p> : null}
-        {status === "finished" ? (
-          <p className="hint">{formatLap(lastLap)}　↑ で再スタート</p>
+
+        <div className="progress" aria-hidden="true">
+          <div ref={progressRef} className="progress-bar" />
+        </div>
+
+        {status === "ready" ? (
+          <div className="prompt">
+            <p className="prompt-title">{circuit.name}</p>
+            <p>
+              <kbd>↑</kbd> または <kbd>W</kbd> でスタート
+            </p>
+          </div>
         ) : null}
+
+        {status === "finished" && result ? (
+          <div className="result" role="status">
+            <p className="result-label">タイム</p>
+            <p className="result-time">{formatLap(result.lapMs)}</p>
+            {result.bestBefore === null || result.lapMs < result.bestBefore ? (
+              <p className="result-best">{result.signedIn ? "自己ベスト更新" : "初めての完走"}</p>
+            ) : (
+              <p className="result-delta">
+                自己ベスト比 {signedMs(result.lapMs - result.bestBefore)}
+              </p>
+            )}
+            {result.signedIn ? null : (
+              <p className="result-note">サインインすると記録を保存できます</p>
+            )}
+            {notice ? <p className="result-note">{notice}</p> : null}
+            <p className="result-keys">
+              <kbd>↑</kbd> 再スタート
+            </p>
+          </div>
+        ) : null}
+
         <p className="controls">
-          ↑/W アクセル　↓/S ブレーキ　←→/A D ステア　R リスタート　[ ] コース切替
+          <span>
+            <kbd>↑</kbd>
+            <kbd>W</kbd> アクセル
+          </span>
+          <span>
+            <kbd>↓</kbd>
+            <kbd>S</kbd> ブレーキ
+          </span>
+          <span>
+            <kbd>←</kbd>
+            <kbd>→</kbd> ステア
+          </span>
+          <span>
+            <kbd>R</kbd> リスタート
+          </span>
+          <span>
+            <kbd>[</kbd>
+            <kbd>]</kbd> コース切替
+          </span>
         </p>
       </main>
 
       <aside className="panel panel-right">
-        <Leaderboard rows={rows} error={rowsError} />
-        {notice ? (
+        <Leaderboard rows={rows} error={rowsError} circuitName={circuit.name} />
+        {notice && status !== "finished" ? (
           <p className="notice" role="status">
             {notice}
           </p>
@@ -324,116 +409,4 @@ function Game({
       </aside>
     </div>
   );
-}
-
-type Palette = {
-  ground: string;
-  road: string;
-  line: string;
-  accent: string;
-  ghost: string;
-  text: string;
-};
-
-function trackPath(track: Track): Path2D {
-  const path = new Path2D();
-  for (const [i, pt] of track.center.entries()) {
-    if (i === 0) path.moveTo(pt.x, pt.y);
-    else path.lineTo(pt.x, pt.y);
-  }
-  path.closePath();
-  return path;
-}
-
-function drawCar(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  angle: number,
-  fill: string,
-  alpha: number,
-) {
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.roundRect(-18, -10, 36, 20, 5);
-  ctx.fill();
-  ctx.fillStyle = "rgba(0,0,0,0.45)";
-  ctx.fillRect(2, -7, 9, 14);
-  ctx.restore();
-}
-
-function draw(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  race: Race,
-  roadPath: Path2D,
-  track: Track,
-  ghosts: LeaderboardRow[],
-  palette: Palette,
-) {
-  ctx.fillStyle = palette.ground;
-  ctx.fillRect(0, 0, width, height);
-
-  const scale = Math.min(width / WORLD.width, height / WORLD.height) * 0.94;
-  ctx.save();
-  ctx.translate((width - WORLD.width * scale) / 2, (height - WORLD.height * scale) / 2);
-  ctx.scale(scale, scale);
-
-  // Curbs, road, center line.
-  ctx.lineJoin = "round";
-  ctx.lineWidth = (TRACK_HALF_WIDTH + 7) * 2;
-  ctx.strokeStyle = "#d8dce3";
-  ctx.stroke(roadPath);
-  ctx.setLineDash([26, 26]);
-  ctx.strokeStyle = "#c2453d";
-  ctx.stroke(roadPath);
-  ctx.setLineDash([]);
-  ctx.lineWidth = TRACK_HALF_WIDTH * 2;
-  ctx.strokeStyle = palette.road;
-  ctx.stroke(roadPath);
-  ctx.lineWidth = 2;
-  ctx.setLineDash([16, 20]);
-  ctx.strokeStyle = palette.line;
-  ctx.stroke(roadPath);
-  ctx.setLineDash([]);
-
-  // Start/finish line, across the road at sample 0.
-  const a = track.center[0];
-  const b = track.center[1];
-  const ang = Math.atan2(b.y - a.y, b.x - a.x);
-  ctx.save();
-  ctx.translate(a.x, a.y);
-  ctx.rotate(ang);
-  ctx.fillStyle = "#f2f4f8";
-  const cell = TRACK_HALF_WIDTH / 3;
-  for (let i = 0; i < 6; i++) {
-    for (let j = 0; j < 2; j++) {
-      if ((i + j) % 2 === 0)
-        ctx.fillRect(-cell + j * cell, -TRACK_HALF_WIDTH + i * cell, cell, cell);
-    }
-  }
-  ctx.restore();
-
-  // Ghosts replay at the current lap time.
-  const t = race.status === "ready" ? 0 : race.elapsedMs;
-  ctx.font = "600 26px ui-monospace, SFMono-Regular, Menlo, monospace";
-  ctx.textAlign = "center";
-  for (const g of ghosts) {
-    if (!g.path) continue;
-    const s = sampleAt(g.path, t);
-    if (!s) continue;
-    drawCar(ctx, s.x, s.y, s.angle, palette.ghost, 0.5);
-    ctx.fillStyle = palette.text;
-    ctx.globalAlpha = 0.85;
-    ctx.fillText(g.player_name, s.x, s.y - 28);
-    ctx.globalAlpha = 1;
-  }
-
-  drawCar(ctx, race.x, race.y, race.angle, palette.accent, 1);
-  ctx.restore();
 }

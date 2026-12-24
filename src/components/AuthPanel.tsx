@@ -133,7 +133,11 @@ export function AuthPanel({ player, onChange }: Props) {
           {info}
         </p>
       ) : null}
-      <p className="muted">アカウントは招待制です。観戦は未サインインでもできます。</p>
+      <p className="muted">
+        アカウントは招待制です。
+        <br />
+        観戦はサインインなしでもできます。
+      </p>
     </section>
   );
 }

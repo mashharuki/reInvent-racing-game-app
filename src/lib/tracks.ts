@@ -11,7 +11,6 @@ export type Circuit = {
   corners: Point[];
 };
 
-export const WORLD = { width: 1700, height: 1000 } as const;
 export const TRACK_HALF_WIDTH = 34;
 
 const p = (x: number, y: number): Point => ({ x, y });

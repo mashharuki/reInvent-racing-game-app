@@ -48,13 +48,13 @@ printf %s "<パスワード>" | aws amplifygen3 local backend user create --emai
 
 ## 開発用チェック
 
-| コマンド | 内容 |
-|---|---|
-| `bun run lint` | Biome の lint と書式チェック（`bun run lint:fix` で自動修正） |
-| `bun run typecheck` | TypeScript の型チェック |
-| `bun run knip` | 使われていないファイル・export・依存の検出 |
-| `bun run dup` | jscpd によるコピー&ペーストの検出 |
-| `bun run check` | 上の4つをまとめて実行 |
+| コマンド            | 内容                                                          |
+| ------------------- | ------------------------------------------------------------- |
+| `bun run lint`      | Biome の lint と書式チェック（`bun run lint:fix` で自動修正） |
+| `bun run typecheck` | TypeScript の型チェック                                       |
+| `bun run knip`      | 使われていないファイル・export・依存の検出                    |
+| `bun run dup`       | jscpd によるコピー&ペーストの検出                             |
+| `bun run check`     | 上の4つをまとめて実行                                         |
 
 ## AWS へのデプロイ
 
