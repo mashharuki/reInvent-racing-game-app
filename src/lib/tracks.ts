@@ -165,3 +165,27 @@ export function buildTrack(circuit: Circuit): Track {
     start: { x: a.x, y: a.y, angle: Math.atan2(b.y - a.y, b.x - a.x) },
   };
 }
+
+/** Maps a track into a box of the given size, centered, and keeps its proportions. */
+export function fitToBox(track: Track, width: number, height: number, pad: number) {
+  const xs = track.center.map((p) => p.x);
+  const ys = track.center.map((p) => p.y);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  const w = Math.max(...xs) - minX;
+  const h = Math.max(...ys) - minY;
+  const k = Math.min((width - pad * 2) / w, (height - pad * 2) / h);
+  const ox = (width - w * k) / 2;
+  const oy = (height - h * k) / 2;
+  const to = (x: number, y: number) => ({ x: ox + (x - minX) * k, y: oy + (y - minY) * k });
+  /** SVG path of the closed centerline, using every `step`-th sample. */
+  const svgPath = (step: number) =>
+    `${track.center
+      .filter((_, i) => i % step === 0)
+      .map((p, i) => {
+        const m = to(p.x, p.y);
+        return `${i === 0 ? "M" : "L"}${m.x.toFixed(1)} ${m.y.toFixed(1)}`;
+      })
+      .join("")}Z`;
+  return { to, svgPath };
+}

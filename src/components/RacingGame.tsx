@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -10,12 +11,25 @@ import {
   type Player,
   saveLap,
 } from "@/lib/backend";
-import { formatLap, type Input, type PathSample, Race } from "@/lib/engine";
-import { createScene, type GhostView } from "@/lib/render";
+import {
+  type FinishedLap,
+  formatLap,
+  type GhostView,
+  type Input,
+  Race,
+  type RaceStatus,
+} from "@/lib/engine";
 import { buildTrack, CIRCUITS, type Circuit, type CircuitId, circuitById } from "@/lib/tracks";
 import { AuthPanel } from "./AuthPanel";
 import { Leaderboard } from "./Leaderboard";
+import { Minimap } from "./Minimap";
 import { TrackThumb } from "./TrackThumb";
+
+// Three.js touches `window` on import, so the scene is loaded in the browser only.
+const Scene3D = dynamic(() => import("./Scene3D").then((m) => m.Scene3D), {
+  ssr: false,
+  loading: () => <div className="scene-loading">3Dシーンを読み込み中</div>,
+});
 
 const GAME_KEYS = new Set([
   "ArrowUp",
@@ -31,10 +45,6 @@ const GAME_KEYS = new Set([
   "]",
 ]);
 
-/** Speed shown on the gauge, in km/h. The game's own units are px/s. */
-const KMH_PER_SPEED = 0.8;
-
-type RaceStatus = "ready" | "racing" | "finished";
 type LapResult = { lapMs: number; bestBefore: number | null; signedIn: boolean };
 
 function readableError(e: unknown) {
@@ -72,20 +82,19 @@ function Game({
   onAuthChange: (p: Player | null) => void;
 }) {
   const track = useMemo(() => buildTrack(circuit), [circuit]);
+  const race = useMemo(() => new Race(track), [track]);
 
-  const canvasRef = useRef<HTMLCanvasElement>(null);
   const timerRef = useRef<HTMLSpanElement>(null);
   const speedRef = useRef<HTMLSpanElement>(null);
   const progressRef = useRef<HTMLDivElement>(null);
-  const raceRef = useRef<Race | null>(null);
+  const hud = useMemo(() => ({ timer: timerRef, speed: speedRef, progress: progressRef }), []);
   const keysRef = useRef<Input>({ throttle: false, brake: false, left: false, right: false });
-  const ghostsRef = useRef<GhostView[]>([]);
   const playerRef = useRef<Player | null>(null);
   const myBestRef = useRef<number | null>(null);
-  const finishedAtRef = useRef(0);
 
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
   const [rowsError, setRowsError] = useState<string | null>(null);
+  const [ghosts, setGhosts] = useState<GhostView[]>([]);
   const [lastLap, setLastLap] = useState<number | null>(null);
   const [bestLap, setBestLap] = useState<number | null>(null);
   const [result, setResult] = useState<LapResult | null>(null);
@@ -111,8 +120,10 @@ function Game({
     fetchLeaderboard(circuit.id)
       .then((data) => {
         if (cancelled) return;
-        ghostsRef.current = data.flatMap((r) =>
-          r.path && r.path.length > 1 ? [{ name: r.player_name, path: r.path }] : [],
+        setGhosts(
+          data.flatMap((r) =>
+            r.path && r.path.length > 1 ? [{ name: r.player_name, path: r.path }] : [],
+          ),
         );
         setRows(data);
         setRowsError(null);
@@ -135,7 +146,7 @@ function Game({
   }, [circuit.id, player, reloadTick]);
 
   const handleLap = useCallback(
-    async (lapMs: number, path: PathSample[]) => {
+    async ({ lapMs, path }: FinishedLap) => {
       const me = playerRef.current;
       const bestBefore = myBestRef.current;
       setLastLap(lapMs);
@@ -154,6 +165,14 @@ function Game({
     [circuit.id],
   );
 
+  const handleStatus = useCallback((next: RaceStatus) => {
+    setStatus(next);
+    if (next === "racing") {
+      setResult(null);
+      setNotice(null);
+    }
+  }, []);
+
   // Keyboard.
   useEffect(() => {
     const setKey = (e: KeyboardEvent, down: boolean) => {
@@ -169,10 +188,11 @@ function Game({
       else if (k === "ArrowRight" || k === "d") keys.right = down;
       else if (down && !e.repeat) {
         if (k === "r") {
-          raceRef.current?.reset();
+          race.reset();
           setStatus("ready");
           setResult(null);
           setNotice(null);
+          if (timerRef.current) timerRef.current.textContent = formatLap(0);
         } else {
           const i = CIRCUITS.findIndex((c) => c.id === circuit.id);
           const next = CIRCUITS[(i + (k === "]" ? 1 : CIRCUITS.length - 1)) % CIRCUITS.length];
@@ -188,100 +208,7 @@ function Game({
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
     };
-  }, [circuit.id, switchCircuit]);
-
-  // Game loop and drawing.
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const css = getComputedStyle(document.documentElement);
-    const color = (name: string) => css.getPropertyValue(name).trim();
-    const scene = createScene(track, {
-      field: color("--field"),
-      road: color("--road"),
-      roadLine: color("--road-line"),
-      accent: color("--accent"),
-      ghost: color("--ghost"),
-      text: color("--text"),
-      tree: color("--tree"),
-      treeLight: color("--tree-light"),
-      panel: color("--panel"),
-      border: color("--border"),
-    });
-
-    let width = 0;
-    let height = 0;
-    const resize = () => {
-      const rect = canvas.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      width = rect.width;
-      height = rect.height;
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(canvas);
-
-    const race = new Race(track);
-    raceRef.current = race;
-
-    let frame = 0;
-    let last = performance.now();
-    let shownStatus: RaceStatus = "ready";
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-
-      if (
-        race.status === "finished" &&
-        keysRef.current.throttle &&
-        now - finishedAtRef.current > 800
-      ) {
-        race.reset();
-      }
-      race.update(dt, keysRef.current);
-
-      if (race.status !== shownStatus) {
-        shownStatus = race.status;
-        setStatus(race.status);
-        if (race.status === "racing") {
-          setResult(null);
-          setNotice(null);
-        }
-        if (race.status === "finished") {
-          finishedAtRef.current = now;
-          const lap = race.takeFinishedLap();
-          if (lap) {
-            if (timerRef.current) timerRef.current.textContent = formatLap(lap.lapMs);
-            void handleLap(lap.lapMs, lap.path);
-          }
-        }
-      }
-      if (timerRef.current && race.status !== "finished") {
-        timerRef.current.textContent = formatLap(race.elapsedMs);
-      }
-      if (speedRef.current) {
-        speedRef.current.textContent = String(Math.round(Math.abs(race.speed) * KMH_PER_SPEED));
-      }
-      if (progressRef.current) {
-        const p = race.status === "finished" ? 1 : race.lapProgress;
-        progressRef.current.style.transform = `scaleX(${p})`;
-      }
-
-      scene.draw(ctx, width, height, dt, race, ghostsRef.current, keysRef.current);
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [track, handleLap]);
+  }, [circuit.id, switchCircuit, race]);
 
   const best = player ? bestLap : null;
 
@@ -311,28 +238,38 @@ function Game({
           </ul>
         </nav>
 
-        <dl className="stats">
-          <div>
-            <dt>前回</dt>
-            <dd>{formatLap(lastLap)}</dd>
-          </div>
-          <div>
-            <dt>自己ベスト</dt>
-            <dd>{formatLap(best)}</dd>
-          </div>
-        </dl>
-
         <div className="panel-bottom">
           <AuthPanel player={player} onChange={onAuthChange} />
         </div>
       </aside>
 
       <main className="stage">
-        <canvas ref={canvasRef} className="canvas" aria-label={`${circuit.name} のコース`} />
+        <Scene3D
+          track={track}
+          race={race}
+          keys={keysRef}
+          ghosts={ghosts}
+          hud={hud}
+          onStatus={handleStatus}
+          onLap={handleLap}
+        />
+
+        <Minimap track={track} race={race} ghosts={ghosts} />
 
         <div className="hud">
-          <div className="hud-timer">
-            <span ref={timerRef}>{formatLap(0)}</span>
+          <div className="hud-row">
+            <span className="hud-label">タイム</span>
+            <span ref={timerRef} className="hud-timer">
+              {formatLap(0)}
+            </span>
+          </div>
+          <div className="hud-row">
+            <span className="hud-label">前回</span>
+            <span className="hud-lap">{formatLap(lastLap)}</span>
+          </div>
+          <div className="hud-row">
+            <span className="hud-label">ベスト</span>
+            <span className="hud-lap">{formatLap(best)}</span>
           </div>
           <div className="hud-speed">
             <span ref={speedRef} className="hud-speed-value">

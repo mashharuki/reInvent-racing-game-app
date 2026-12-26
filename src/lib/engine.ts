@@ -5,6 +5,9 @@ export type Input = { throttle: boolean; brake: boolean; left: boolean; right: b
 /** One recorded sample: [elapsed ms, x, y, angle]. */
 export type PathSample = [number, number, number, number];
 
+/** A recorded lap replayed as a ghost car. */
+export type GhostView = { name: string; path: PathSample[] };
+
 export type RaceStatus = "ready" | "racing" | "finished";
 
 export type FinishedLap = { lapMs: number; path: PathSample[] };
