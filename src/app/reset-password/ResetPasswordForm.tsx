@@ -1,10 +1,14 @@
 "use client";
 
+import { backend } from "@/lib/backend";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { type FormEvent, useState } from "react";
-import { backend } from "@/lib/backend";
 
+/**
+ * パスワードリセット用のフォームコンポーネント
+ * @returns 
+ */
 export function ResetPasswordForm() {
   const token = useSearchParams().get("token");
   const [password, setPassword] = useState("");
@@ -24,10 +28,16 @@ export function ResetPasswordForm() {
     );
   }
 
+  /**
+   * サブミットメソッド
+   * @param e 
+   * @returns 
+   */
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    // パスワードリセットAPIを呼び出す
     const { error: err } = await backend().auth.resetPassword({ token, newPassword: password });
     setBusy(false);
     if (err) {

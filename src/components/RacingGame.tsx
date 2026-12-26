@@ -1,8 +1,5 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchLeaderboard,
   fetchMyBest,
@@ -19,7 +16,10 @@ import {
   Race,
   type RaceStatus,
 } from "@/lib/engine";
-import { buildTrack, CIRCUITS, type Circuit, type CircuitId, circuitById } from "@/lib/tracks";
+import { buildTrack, type Circuit, circuitById, type CircuitId, CIRCUITS } from "@/lib/tracks";
+import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthPanel } from "./AuthPanel";
 import { Leaderboard } from "./Leaderboard";
 import { Minimap } from "./Minimap";
@@ -56,7 +56,9 @@ function signedMs(ms: number) {
   return `${sign}${(Math.abs(ms) / 1000).toFixed(3)}`;
 }
 
-/** Reads the circuit from the URL and the session, then mounts a fresh game per circuit. */
+/** 
+ * Reads the circuit from the URL and the session, then mounts a fresh game per circuit.
+ */
 export function RacingGame() {
   const searchParams = useSearchParams();
   const circuit = circuitById(searchParams.get("circuit"));
@@ -64,6 +66,7 @@ export function RacingGame() {
   const [player, setPlayer] = useState<Player | null | undefined>(undefined);
 
   useEffect(() => {
+    // Check the session once on mount.
     getPlayer()
       .then(setPlayer)
       .catch(() => setPlayer(null));
@@ -72,6 +75,11 @@ export function RacingGame() {
   return <Game key={circuit.id} circuit={circuit} player={player} onAuthChange={setPlayer} />;
 }
 
+/**
+ * Game Component
+ * @param param0 
+ * @returns 
+ */
 function Game({
   circuit,
   player,
@@ -117,6 +125,7 @@ function Game({
   useEffect(() => {
     if (player === undefined) return;
     let cancelled = false;
+    // リーダーボードの情報を取得する。
     fetchLeaderboard(circuit.id)
       .then((data) => {
         if (cancelled) return;
@@ -154,6 +163,7 @@ function Game({
       if (!me) return;
       if (bestBefore !== null && lapMs >= bestBefore) return;
       try {
+        // Lapの情報を保存する。
         await saveLap({ circuit: circuit.id, playerName: me.name, lapMs, path });
         myBestRef.current = lapMs;
         setBestLap(lapMs);

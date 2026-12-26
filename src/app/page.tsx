@@ -1,6 +1,10 @@
-import { Suspense } from "react";
 import { RacingGame } from "@/components/RacingGame";
+import { Suspense } from "react";
 
+/**
+ * Homeページコンポーネント
+ * @returns 
+ */
 export default function Home() {
   return (
     <Suspense fallback={null}>

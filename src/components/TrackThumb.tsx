@@ -1,7 +1,9 @@
-import { useMemo } from "react";
 import { buildTrack, type Circuit, fitToBox } from "@/lib/tracks";
+import { useMemo } from "react";
 
-/** Small outline of a circuit, for the circuit list. */
+/** 
+ * Small outline of a circuit, for the circuit list.
+ */
 export function TrackThumb({ circuit }: { circuit: Circuit }) {
   const d = useMemo(() => fitToBox(buildTrack(circuit), 56, 40, 4).svgPath(6), [circuit]);
 
